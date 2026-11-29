@@ -9,6 +9,8 @@ from src.preprocess import load_data, fetch_data
 from src.split import split_data
 from torch.utils.data import DataLoader, Subset
 
+SEEDS = [42, 123, 999]
+
 class Bank_Marketing(nn.Module):
     def __init__(self, num_feature, hidden_size=41, dropout_rate=0.3):
         super(Bank_Marketing, self).__init__()
@@ -245,12 +247,15 @@ def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", required=True)
     parser.add_argument("--epochs", type=int, default=100)
+    parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--smoke", action="store_true")
     parser.add_argument("--plot", action="store_true")
     parser.add_argument("--resume", action="store_true", help="Resume from last checkpoint")
     args = parser.parse_args(argv)
 
-    torch.manual_seed(42)
+    torch.manual_seed(args.seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(args.seed)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     df = load_data(fetch_data())
     train_loader, val_loader, test_loader, num_features, feature_names, scalar = split_data(df)
@@ -280,6 +285,7 @@ def main(argv=None):
     resume_path = out_path.with_name("last_" + out_path.name)
 
     metadata = {
+        "seed": args.seed,
         "num_features": num_features,
         "hidden_size": hidden_size,
         "dropout_rate": dropout_rate,

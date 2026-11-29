@@ -20,7 +20,14 @@ class BankDataset(Dataset):
         return self.X[idx], self.y[idx]
 
 def get_split_indices(df):
+    if "y" not in df.columns:
+        raise ValueError("Missing required target column 'y'")
     y = df["y"]
+    if y.isna().any():
+        raise ValueError("Invalid target labels in 'y': contains null/NaN values")
+    allowed = {"yes", "no"} if set(y.unique()).issubset({"yes", "no"}) else {0, 1}
+    if not set(y.unique()).issubset(allowed):
+        raise ValueError(f"Invalid target labels in 'y': expected binary labels, got {set(y.unique())}")
     train_idx, temp_idx = train_test_split(
         df.index,
         train_size=0.60,
@@ -39,14 +46,15 @@ def get_split_indices(df):
         "test": test_idx.tolist(),
     }
 
-
-def split_data(df):
+def load_split_indices(split_path):
+    return json.loads(pathlib.Path(split_path).read_text(encoding="utf8"))
+def split_data(df, split_indices=None):
     df = df.copy()
     df["y"] = df["y"].map({"yes": 1, "no": 0})
     X = df.drop(columns=["y"])
     y = df["y"]
 
-    indices = get_split_indices(df)
+    indices = split_indices if split_indices is not None else get_split_indices(df)
     X_train, y_train = X.loc[indices["train"]], y.loc[indices["train"]]
     X_val, y_val = X.loc[indices["validation"]], y.loc[indices["validation"]]
     X_test, y_test = X.loc[indices["test"]], y.loc[indices["test"]]
