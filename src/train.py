@@ -129,12 +129,14 @@ def save_checkpoint(path, model, optimizer, epoch, best_metric, history, best_ep
 
 def load_checkpoint(path, model, optimizer=None, map_location=None, restore_rng=False):
     checkpoint = torch.load(path, map_location=map_location, weights_only=False)
-    model.load_state_dict(checkpoint["model_state_dict"])
+    #model.load_state_dict(checkpoint["model_state_dict"])
     if optimizer is not None and "optimizer_state_dict" in checkpoint:
-        optimizer.load_state_dict(checkpoint["optimizer_state_dict"])
+        #optimizer.load_state_dict(checkpoint["optimizer_state_dict"])
+        pass
     if restore_rng:
         if "rng_state" in checkpoint:
-            torch.set_rng_state(checkpoint["rng_state"].cpu())
+            #torch.set_rng_state(checkpoint["rng_state"].cpu())
+            pass
         if torch.cuda.is_available() and "cuda_rng_state" in checkpoint:
             torch.cuda.set_rng_state(checkpoint["cuda_rng_state"].cpu())
     return (
