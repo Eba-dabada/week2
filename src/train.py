@@ -103,76 +103,123 @@ def select_best_threshold(model, val_loader, device, thresholds=(0.3, 0.4, 0.5, 
 
     return best_threshold, best_metrics
 
-def save_checkpoint(path, model, optimizer, epoch, best_metric, history, metadata=None):
+def save_checkpoint(path, model, optimizer, epoch, best_metric, history, best_epoch=0, metadata=None, include_rng=False):
     checkpoint = {
         "epoch": epoch,
+        "best_epoch": best_epoch,
         "model_state_dict": model.state_dict(),
         "optimizer_state_dict": optimizer.state_dict(),
         "best_metric": best_metric,
         "history": history,
     }
+    if include_rng:
+        checkpoint["rng_state"] = torch.get_rng_state()
+        if torch.cuda.is_available():
+            checkpoint["cuda_rng_state"] = torch.cuda.get_rng_state()
     if metadata:
         checkpoint.update(metadata)
-    torch.save(checkpoint, path)
+    path = pathlib.Path(path)
+    tmp_path = path.with_suffix(path.suffix + ".tmp")
+    torch.save(checkpoint, tmp_path)
+    tmp_path.replace(path)
+
     
 
-def load_checkpoint(path, model, optimizer, map_location=None):
-    checkpoint = torch.load(path, map_location=map_location)
+def load_checkpoint(path, model, optimizer=None, map_location=None, restore_rng=False):
+    checkpoint = torch.load(path, map_location=map_location, weights_only=False)
     model.load_state_dict(checkpoint["model_state_dict"])
     if optimizer is not None and "optimizer_state_dict" in checkpoint:
         optimizer.load_state_dict(checkpoint["optimizer_state_dict"])
-    return (checkpoint.get("epoch", 0), checkpoint.get("best_metric"), checkpoint.get("history",{}))
+    if restore_rng:
+        if "rng_state" in checkpoint:
+            #torch.set_rng_state(checkpoint["rng_state"].cpu())
+            pass
+        if torch.cuda.is_available() and "cuda_rng_state" in checkpoint:
+            torch.cuda.set_rng_state(checkpoint["cuda_rng_state"].cpu())
+    return (
+        checkpoint.get("epoch", 0),
+        checkpoint.get("best_metric", float("inf")),
+        checkpoint.get("best_epoch", 0),
+        checkpoint.get("history", {"train_losses": [], "val_losses": []}),
+    )
         
-def train_model(model, train_loader, val_loader, loss_fn, optimizer, epochs, checkpoint_path="best_model.pt", device=None, metadata=None):
+def train_model(model, train_loader, val_loader, loss_fn, optimizer, epochs, checkpoint_path="best_model.pt", resume_path="last_checkpoint.pt", resume=False, device=None, metadata=None,
+                ):
     if device is None:
         device = next(model.parameters()).device
 
+    start_epoch = 0
     train_losses = []
     val_losses = []
     best_val_loss = float("inf")
     best_epoch = 0
-    best_weights = None
 
-    for epoch in range(epochs):
-        model.train()
-        epoch_loss = 0.0
+    if resume and pathlib.Path(resume_path).exists():
+        start_epoch, best_val_loss, best_epoch, history = load_checkpoint(
+            resume_path, model, optimizer=optimizer, map_location=device, restore_rng=True
+        )
+        train_losses = history.get("train_losses", [])
+        val_losses = history.get("val_losses", [])
+        print(f"Resuming training from epoch {start_epoch + 1}/{epochs}...")
 
-        for batch_X, batch_y in train_loader:
-            batch_X = batch_X.to(device)
-            batch_y = batch_y.to(device)
-            optimizer.zero_grad()
-            logits = model(batch_X)
-            loss = loss_fn(logits, batch_y.float())
-            loss.backward()
-            optimizer.step()
-            epoch_loss += loss.item()
+    try:
+        for epoch in range(start_epoch, epochs):
+            model.train()
+            epoch_loss = 0.0
 
-        avg_loss = epoch_loss / len(train_loader)
-        val_loss = evaluate(model, val_loader, loss_fn)
+            for batch_X, batch_y in train_loader:
+                batch_X = batch_X.to(device)
+                batch_y = batch_y.to(device)
+                optimizer.zero_grad()
+                logits = model(batch_X)
+                loss = loss_fn(logits, batch_y.float())
+                loss.backward()
+                optimizer.step()
+                epoch_loss += loss.item()
 
-        train_losses.append(avg_loss)
-        val_losses.append(val_loss)
+            avg_loss = epoch_loss / len(train_loader)
+            val_loss = evaluate(model, val_loader, loss_fn)
 
-        if val_loss < best_val_loss:
-            best_val_loss = val_loss
-            best_epoch = epoch + 1
-            best_weights = copy.deepcopy(model.state_dict())
+            train_losses.append(avg_loss)
+            val_losses.append(val_loss)
+
+            if val_loss < best_val_loss:
+                best_val_loss = val_loss
+                best_epoch = epoch + 1
+                save_checkpoint(
+                    checkpoint_path,
+                    model,
+                    optimizer,
+                    epoch=best_epoch,
+                    best_metric=best_val_loss,
+                    history={"train_losses": train_losses, "val_losses": val_losses},
+                    best_epoch=best_epoch,
+                    metadata=metadata,
+                    include_rng=False,
+                )
+
             save_checkpoint(
-                checkpoint_path,
+                resume_path,
                 model,
                 optimizer,
-                epoch=best_epoch,
+                epoch=epoch + 1,
                 best_metric=best_val_loss,
                 history={"train_losses": train_losses, "val_losses": val_losses},
+                best_epoch=best_epoch,
                 metadata=metadata,
+                include_rng=True,
             )
 
-        print(f"Epoch {epoch + 1}/{epochs} | Train Loss: {avg_loss:.4f} | Val Loss: {val_loss:.4f}")
+            print(f"Epoch {epoch + 1}/{epochs} | Train Loss: {avg_loss:.4f} | Val Loss: {val_loss:.4f}")
+    except KeyboardInterrupt:
+        print(f"\nTraining interrupted! Safely saved up to epoch {len(train_losses)} in {resume_path}.")
+        return train_losses, val_losses, best_epoch, best_val_loss, True
 
-    if best_weights is not None:
-        model.load_state_dict(best_weights)
+    if pathlib.Path(checkpoint_path).exists():
+        load_checkpoint(checkpoint_path, model, map_location=device, restore_rng=False)
         print(f"Best model loaded from epoch {best_epoch} with validation loss {best_val_loss:.4f}")
-    return train_losses, val_losses, best_epoch, best_val_loss
+
+    return train_losses, val_losses, best_epoch, best_val_loss, False
 
 
 def plot_losses(train_losses, val_losses, save_path=None):
@@ -201,6 +248,7 @@ def main(argv=None):
     parser.add_argument("--epochs", type=int, default=100)
     parser.add_argument("--smoke", action="store_true")
     parser.add_argument("--plot", action="store_true")
+    parser.add_argument("--resume", action="store_true", help="Resume from last checkpoint")
     args = parser.parse_args(argv)
 
     torch.manual_seed(42)
@@ -230,6 +278,7 @@ def main(argv=None):
 
     out_path = pathlib.Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
+    resume_path = out_path.with_name("last_" + out_path.name)
 
     metadata = {
         "num_features": num_features,
@@ -241,7 +290,7 @@ def main(argv=None):
         "threshold": 0.7,
     }
     
-    train_losses, val_losses, best_epoch, best_val_loss = train_model(
+    train_losses, val_losses, best_epoch, best_val_loss, interrupted = train_model(
         model,
         train_loader,
         val_loader,
@@ -249,9 +298,14 @@ def main(argv=None):
         optimizer,
         epochs=epochs,
         checkpoint_path=out_path,
+        resume_path=resume_path,
+        resume=args.resume,
         device=device,
         metadata=metadata,
     )
+
+    if interrupted:
+        return 130
 
     best_threshold, val_metrics = select_best_threshold(model, val_loader, device=device)
     metadata["threshold"] = best_threshold
@@ -263,7 +317,9 @@ def main(argv=None):
         epoch=best_epoch,
         best_metric=best_val_loss,
         history={"train_losses": train_losses, "val_losses": val_losses},
+        best_epoch=best_epoch,
         metadata=metadata,
+        include_rng=False,
     )
 
     print(f"Chosen threshold on validation: {best_threshold:.2f} | Val F1: {val_metrics['f1']:.4f}")
