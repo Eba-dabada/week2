@@ -61,5 +61,4 @@ def test_resumed_run_matches_normal_weights(run_dir):
         assert torch.allclose(
             normal_ckpt["model_state_dict"][layer_name],
             resumed_ckpt["model_state_dict"][layer_name],
-            atol=1e-7,
         ), f"Weights diverged in {layer_name}"

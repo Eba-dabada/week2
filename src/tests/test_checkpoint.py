@@ -1,23 +1,23 @@
 import pytest
 import torch
-import torch.nn as nn
-from src.train import Bank_Marketing, load_checkpoint, save_checkpoint
+from src import train
+from src.train import Bank_Marketing, load_checkpoint
 
 
 def test_best_model_saved(tmp_path):
     ckpt_path = tmp_path / "best_model.pt"
+    rc = train.main(["--out", str(ckpt_path), "--epochs", "2"])
 
-    x = torch.rand(8, 4)
-    y = torch.randint(0, 2, (8, 1)).float()
-    model_a = Bank_Marketing(num_feature=4)
-    optimizer_a = torch.optim.Adam(model_a.parameters(), lr=0.001)
+    assert rc == 0
+    assert ckpt_path.exists()
+def test_loading_checkpoint(tmp_path):
+    ckpt_path = tmp_path / "best_model.pt"
+    rc = train.main(["--out", str(ckpt_path), "--epochs", "2"])
+    assert rc == 0
 
-    loss_fn = nn.BCEWithLogitsLoss()
+    ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+    model = Bank_Marketing(num_feature=41)
+    saved_epoch, best_metrics, best_epoch, history = load_checkpoint(ckpt_path, model)
 
-    model_a.train()
-    optimizer_a.zero_grad()
-    logits = model_a(x)
-    loss = loss_fn(logits, y)
-    loss.backward()
-    optimizer_a.step()
-
+    assert saved_epoch == best_epoch
+    assert best_metrics == min(history["val_losses"])
